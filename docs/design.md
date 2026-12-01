@@ -1,52 +1,83 @@
-# Sentinel – Phase 1: Requirements and Design
-
-## Scope (must have)
-Multi-app deploy, dynamic containers (Terraform), Ansible roles/handlers/playbooks,
-Nagios monitoring, Nagios-triggered Ansible recovery, HAProxy, scale up/down, dashboard.
-Out: Kubernetes, auth, AWS (optional later).
+# Sentinel: Design (Phase 1)
 
 ## Decisions
-| Topic | Decision |
+| # | Decision |
 |---|---|
-| Docker prefix | everything `sent-` (see README) |
-| Where Ansible runs | on the host, via published SSH ports on 127.0.0.1 |
-| Where Nagios/HAProxy run | containers `sent-nagios`, `sent-haproxy`, attached to every app network by Terraform |
-| Image | `sent-webserver`: Ubuntu + sshd + ansible user (key auth). Nginx installed by Ansible, not baked in |
-| State | Terraform workspace per app (`terraform/` + `-state` per app dir); SQLite for history only |
-| Recovery | Nagios HARD CRITICAL -> event handler -> `ansible-playbook recover.yml --limit <host>`; Nginx restart only |
+| D1 | Provider is local Docker. Terraform owns network and containers; Ansible owns everything inside them. |
+| D2 | Ansible reaches containers over SSH. Image `sent-webserver` = Ubuntu + openssh + Nginx prerequisites + `ansible` user with key auth. |
+| D3 | Flask and Ansible deploy runs execute on the host. Inventory uses `127.0.0.1` plus a published SSH port. |
+| D4 | `sent-nagios` and `sent-haproxy` are containers attached to every app network. Nagios has ansible-core and uses a second inventory with container names on port 22. |
+| D5 | Terraform state is one workspace per app, so scaling or deleting one app cannot touch another. |
+| D6 | Flask shells out to `terraform`, `ansible-playbook`, `docker` with argument lists, never a shell string. |
+| D7 | SQLite is the source of truth for app and port allocation. Terraform and inventories are generated from it. |
+| D8 | HAProxy gives each app its own host port; no host-header routing. |
 
-## Port scheme (no collisions)
-Each app gets an integer `app_id` (1..99) from SQLite. Server index `n` (1..99).
-- SSH:  `2000 + app_id*100 + n`   e.g. app 2, server 3 -> 2203
-- HTTP: `8000 + app_id*100 + n`   (for direct checks; users go through HAProxy)
-Limit: 99 apps x 99 servers. shortcut: fixed ranges, replace if you ever need more.
-
-## Naming examples (app `my-store`, 3 servers)
-network `sent-my-store-network`; containers `sent-my-store-web-01..03`; label `sent.app=my-store`.
-App name rule: `^[a-z][a-z0-9-]{1,30}$` (validated in Flask; it ends up in shell, Terraform and file paths).
-
-## SQLite schema
-```sql
-apps(id INTEGER PRIMARY KEY, name TEXT UNIQUE, server_count INT, env TEXT, status TEXT, created_at TEXT);
-servers(id INTEGER PRIMARY KEY, app_id INT REFERENCES apps(id), name TEXT, ssh_port INT, http_port INT, status TEXT);
-incidents(id INTEGER PRIMARY KEY, server_id INT REFERENCES servers(id), detected_at TEXT, action TEXT, result TEXT, resolved_at TEXT);
-```
-
-## Flask API
-| Method | Path | Does |
+## Naming
+| Thing | Pattern | Example |
 |---|---|---|
-| GET | /api/apps | list apps |
-| POST | /api/apps | create + deploy {name, server_count, env} |
-| GET | /api/apps/<name> | app + servers |
-| PATCH | /api/apps/<name> | scale {server_count} |
-| DELETE | /api/apps/<name> | destroy all infra |
-| GET | /api/incidents | incident history |
-| POST | /api/incidents | called by recovery script to log an event |
+| Image | `sent-webserver`, `sent-nagios`, `sent-haproxy` | |
+| Network | `sent-<app>-network` | `sent-my-store-network` |
+| Web container | `sent-<app>-web-<NN>` | `sent-my-store-web-02` |
+| Infra container | `sent-nagios`, `sent-haproxy` | |
+| Label | `sent.app=<app>` | |
+| App name rule | `^[a-z][a-z0-9-]{1,20}$` | |
 
-## Deploy sequence (POST /api/apps)
-validate -> allocate app_id -> terraform apply -> write inventory -> ansible-playbook site.yml
--> register in Nagios -> update HAProxy -> verify HTTP 200 -> save status.
-Any step fails -> status=failed, keep logs, do not auto-destroy.
+## Ports (host side, allocated from `app.id`)
+- SSH: `2000 + app.id*10 + n` (n = server number 1 to 9)
+- HAProxy app port: `8000 + app.id`
+- Server count limit: 1 to 5.
+- Nagios UI: 8080. HAProxy stats: 8404. Flask: 5000. Vite: 5173.
 
-## Test plan (phase 7)
-Deploy 2 apps, scale one, kill nginx in one container and confirm recovery, delete one and confirm the other is untouched.
+## Data model (SQLite)
+```
+applications(id PK, name UNIQUE, server_count, environment, status, created_at)
+servers(id PK, app_id FK, name UNIQUE, ssh_port, ip, status, config_status)
+deployments(id PK, app_id FK, action, status, log_path, started_at, finished_at)
+incidents(id PK, app_id FK, server_id FK, detected_at, resolved_at, recovery_action, result)
+```
+- `applications.status`: `deploying | running | scaling | deleting | failed`
+- `servers.status`: `healthy | unhealthy | recovering | down`
+- `deployments.action`: `create | scale | delete`
+- `incidents.result`: `pending | recovered | failed`
+
+## API
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/overview` | totals, health counts, active incidents, recent recoveries |
+| GET | `/api/apps` | list |
+| POST | `/api/apps` | `{name, server_count, environment}` creates and deploys |
+| GET | `/api/apps/<name>` | detail |
+| PATCH | `/api/apps/<name>` | `{server_count}` scales |
+| DELETE | `/api/apps/<name>` | teardown |
+| GET | `/api/apps/<name>/servers` | servers with status and metrics |
+| GET | `/api/incidents` | history |
+| POST | `/api/incidents` | called by the recovery script to record start and result |
+
+Deploy, scale and delete run in a background thread and return `202` with a deployment id. The dashboard polls.
+
+## Deploy flow (POST /api/apps)
+1. Validate name and count, insert app row (`deploying`), allocate ports.
+2. `terraform workspace select -or-create <app>`, then `apply -var app_name -var server_count`.
+3. Read container IPs and ports; write `ansible/inventory/<app>.ini` and `<app>.net.ini`.
+4. `ansible-playbook site.yml -i <app>.ini` (roles: `nginx`, `app`).
+5. Write Nagios host and service files for the app; reload Nagios.
+6. Regenerate HAProxy config; connect `sent-haproxy` to the app network; reload.
+7. HTTP check through the HAProxy port; set status `running` or `failed`.
+
+Scale reruns steps 2 to 7. Delete reverses them (Nagios, HAProxy, `terraform destroy`, delete workspace, delete inventories).
+
+## Recovery flow
+1. Nagios: Nginx check fails, retries, HARD CRITICAL.
+2. Event handler `nagios/handlers/recover.sh <server> <state> <state_type>` acts only on HARD CRITICAL.
+3. Script POSTs an incident (`pending`), runs `recover.yml` with `-l <server>`, rechecks HTTP.
+4. Script POSTs the result (`recovered` or `failed`).
+5. On `failed`, Flask marks the server unhealthy; HAProxy health checks already stop traffic to it.
+
+Recovery restarts Nginx only. A crashed container is out of scope.
+
+## Repo contracts
+- `terraform/`: one module; inputs `app_name`, `server_count`, `ssh_base_port`; outputs container name, IP, ssh port.
+- `ansible/`: `site.yml`, `recover.yml`, roles `nginx` and `app`, tags `install`, `config`, `deploy`.
+- `nagios/`: generated per-app files in `nagios/conf.d/`, ignored by git.
+- `haproxy/`: `haproxy.cfg` generated from a template.
+- `backend/`: `app.py`, `db.py`, `runner.py` (subprocess wrapper), `schema.sql`.

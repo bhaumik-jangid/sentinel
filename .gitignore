@@ -13,3 +13,7 @@ dist/
 # local data
 *.db
 .env
+nagios/conf.d/*
+!nagios/conf.d/.gitkeep
+haproxy/haproxy.cfg
+logs/
