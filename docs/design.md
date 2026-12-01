@@ -64,6 +64,8 @@ Deploy, scale and delete run in a background thread and return `202` with a depl
 6. Regenerate HAProxy config; connect `sent-haproxy` to the app network; reload.
 7. HTTP check through the HAProxy port; set status `running` or `failed`.
 
+Any step failing sets status , keeps the logs and does not auto-destroy.
+
 Scale reruns steps 2 to 7. Delete reverses them (Nagios, HAProxy, `terraform destroy`, delete workspace, delete inventories).
 
 ## Recovery flow
@@ -81,3 +83,6 @@ Recovery restarts Nginx only. A crashed container is out of scope.
 - `nagios/`: generated per-app files in `nagios/conf.d/`, ignored by git.
 - `haproxy/`: `haproxy.cfg` generated from a template.
 - `backend/`: `app.py`, `db.py`, `runner.py` (subprocess wrapper), `schema.sql`.
+
+## Test plan (phase 7)
+Run the demo script in . Also confirm that after scaling or deleting one app, every other app's containers are unchanged.
