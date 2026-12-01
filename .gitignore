@@ -1,0 +1,15 @@
+# terraform
+.terraform/
+*.tfstate*
+*.tfvars
+# generated per-app inventories
+ansible/inventory/*
+!ansible/inventory/.gitkeep
+# python / node
+__pycache__/
+.venv/
+node_modules/
+dist/
+# local data
+*.db
+.env
