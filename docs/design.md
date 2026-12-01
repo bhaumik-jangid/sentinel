@@ -4,7 +4,7 @@
 | # | Decision |
 |---|---|
 | D1 | Provider is local Docker. Terraform owns network and containers; Ansible owns everything inside them. |
-| D2 | Ansible reaches containers over SSH. Image `sent-webserver` = Ubuntu + openssh + Nginx prerequisites + `ansible` user with key auth. |
+| D2 | Ansible reaches containers over SSH. Image `sent-webserver` = Ubuntu + openssh + `ansible` user with key auth. Nginx is installed by Ansible, not baked into the image. |
 | D3 | Flask and Ansible deploy runs execute on the host. Inventory uses `127.0.0.1` plus a published SSH port. |
 | D4 | `sent-nagios` and `sent-haproxy` are containers attached to every app network. Nagios has ansible-core and uses a second inventory with container names on port 22. |
 | D5 | Terraform state is one workspace per app, so scaling or deleting one app cannot touch another. |
@@ -64,7 +64,7 @@ Deploy, scale and delete run in a background thread and return `202` with a depl
 6. Regenerate HAProxy config; connect `sent-haproxy` to the app network; reload.
 7. HTTP check through the HAProxy port; set status `running` or `failed`.
 
-Any step failing sets status , keeps the logs and does not auto-destroy.
+Any step failing sets status `failed`, keeps the logs and does not auto-destroy.
 
 Scale reruns steps 2 to 7. Delete reverses them (Nagios, HAProxy, `terraform destroy`, delete workspace, delete inventories).
 
@@ -85,4 +85,4 @@ Recovery restarts Nginx only. A crashed container is out of scope.
 - `backend/`: `app.py`, `db.py`, `runner.py` (subprocess wrapper), `schema.sql`.
 
 ## Test plan (phase 7)
-Run the demo script in . Also confirm that after scaling or deleting one app, every other app's containers are unchanged.
+Run the demo script in `requirements.md`. Also confirm that after scaling or deleting one app, every other app's containers are unchanged.
