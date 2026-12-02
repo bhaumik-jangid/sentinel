@@ -11,6 +11,7 @@ Terraform provisions, Ansible configures, Nagios monitors, a handler repairs.
 - `haproxy/`    load balancer config
 - `backend/`    Flask API + SQLite
 - `frontend/`   React + Vite dashboard
+- `scripts/`    build-image.sh, per-phase checks
 - `docs/`       notes, synopsis
 
 ## Naming rule

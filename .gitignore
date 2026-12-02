@@ -17,3 +17,5 @@ nagios/conf.d/*
 !nagios/conf.d/.gitkeep
 haproxy/haproxy.cfg
 logs/
+.keys/
+docker/webserver/authorized_keys
