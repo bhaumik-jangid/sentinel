@@ -23,16 +23,16 @@ echo "--- deploy (2 servers)"
 
 ips=$(cd "$root/terraform" && terraform output -json servers | python3 -c 'import json,sys; print(*[s["ip"] for s in json.load(sys.stdin)])')
 echo "--- every server serves the app on port 80"
-for ip in $ips; do curl -fsS "http://$ip/" | grep -E '<h1>|Server:'; done
+for ip in $ips; do curl -fsS "http://$ip/" | grep -E '<h1>|<p>|Server:'; done
 
 cd "$root/ansible"
 echo "--- rerun must change nothing"
-out=$(ansible-playbook -i inventory/$app.ini site.yml -e "welcome_message=Deployed by Sentinel")
+out=$(ansible-playbook -i inventory/$app.ini site.yml -e '{"welcome_message":"Deployed by Sentinel"}')
 echo "$out" | grep -E '^sent-' 
 if echo "$out" | grep -qE 'changed=[1-9]'; then echo "FAIL: not idempotent"; exit 1; fi
 
 echo "--- tags: deploy only"
-ansible-playbook -i inventory/$app.ini site.yml --tags deploy -e "welcome_message=Tagged run" | grep -E '^sent-'
+ansible-playbook -i inventory/$app.ini site.yml --tags deploy -e '{"welcome_message":"Tagged run"}' | grep -E '^sent-'
 curl -fsS "http://${ips%% *}/" | grep 'Tagged run'
 
 echo "--- recovery: stop Nginx on web-01, recover.yml brings it back"
