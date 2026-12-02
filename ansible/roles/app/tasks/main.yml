@@ -1,0 +1,34 @@
+- name: Deploy application
+  tags: deploy
+  block:
+    - name: Create web root
+      ansible.builtin.file:
+        path: "{{ app_root }}"
+        state: directory
+        mode: "0755"
+
+    - name: Deploy default page
+      ansible.builtin.template:
+        src: index.html.j2
+        dest: "{{ app_root }}/index.html"
+        mode: "0644"
+      when: app_src_dir is not defined
+
+    - name: Deploy custom application files
+      ansible.builtin.copy:
+        src: "{{ app_src_dir }}/"
+        dest: "{{ app_root }}/"
+        mode: preserve
+      when: app_src_dir is defined
+
+    - name: Write application environment values
+      ansible.builtin.copy:
+        dest: /etc/sent-app.env
+        mode: "0644"
+        content: |
+          APP_NAME={{ app_name }}
+          APP_ENV={{ app_env }}
+  rescue:
+    - name: Report deploy failure
+      ansible.builtin.fail:
+        msg: "Application deploy failed on {{ inventory_hostname }}."

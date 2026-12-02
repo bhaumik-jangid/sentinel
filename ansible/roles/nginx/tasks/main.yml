@@ -1,0 +1,37 @@
+- name: Install Nginx
+  tags: install
+  block:
+    - name: Install package
+      ansible.builtin.apt:
+        name: nginx
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+  rescue:
+    - name: Report install failure
+      ansible.builtin.fail:
+        msg: "Nginx install failed on {{ inventory_hostname }}. Does the container have internet access?"
+
+- name: Remove default site
+  tags: config
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: restart nginx
+
+- name: Configure app site
+  tags: config
+  ansible.builtin.template:
+    src: sent-app.conf.j2
+    dest: /etc/nginx/conf.d/sent-app.conf
+    mode: "0644"
+  notify: restart nginx
+
+# Containers have no init system, so use the plain service provider.
+# No "enabled": nothing restarts Nginx at boot; Ansible and Nagios do.
+- name: Start Nginx
+  tags: config
+  ansible.builtin.service:
+    name: nginx
+    state: started
+    use: service

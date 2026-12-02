@@ -1,0 +1,28 @@
+# Configure every host in the given inventory. One inventory file per app (see scripts/gen-inventory.py).
+#   ansible-playbook -i inventory/my-store.ini site.yml
+#   ansible-playbook -i inventory/my-store.ini site.yml --tags deploy   # only push app files
+- name: Configure Sentinel web servers
+  hosts: all
+  become: true
+  gather_facts: false
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  vars_prompt:
+    # Skipped when passed with -e welcome_message=...
+    - name: welcome_message
+      prompt: Welcome message for the page
+      default: "Deployed by Sentinel"
+      private: false
+
+  pre_tasks:
+    - name: Wait for SSH
+      tags: always
+      ansible.builtin.wait_for_connection:
+        timeout: 60
+    - name: Gather facts
+      tags: always
+      ansible.builtin.setup:
+
+  roles:
+    - nginx
+    - app

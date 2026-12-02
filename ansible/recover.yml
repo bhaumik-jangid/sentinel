@@ -1,0 +1,17 @@
+# Service-level recovery. Used by the Nagios event handler:
+#   ansible-playbook -i inventory/my-store.net.ini recover.yml -l sent-my-store-web-02
+- name: Recover failed web server
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Restart Nginx
+      ansible.builtin.service:
+        name: nginx
+        state: restarted
+        use: service
+
+    - name: Confirm Nginx is listening
+      ansible.builtin.wait_for:
+        port: "{{ nginx_http_port | default(80) }}"
+        timeout: 15

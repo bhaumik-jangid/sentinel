@@ -1,0 +1,2 @@
+nginx_http_port: 80
+app_root: /var/www/sent-app

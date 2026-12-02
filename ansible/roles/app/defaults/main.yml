@@ -1,0 +1,4 @@
+app_root: /var/www/sent-app
+app_env: development
+welcome_message: Deployed by Sentinel
+# app_src_dir: /path/to/static/site/   # optional: deploy this directory instead of the default page

@@ -1,0 +1,13 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>{{ app_name }}</title></head>
+<body>
+  <h1>{{ app_name }}</h1>
+  <p>{{ welcome_message }}</p>
+  <ul>
+    <li>Server: {{ inventory_hostname }}</li>
+    <li>Environment: {{ app_env }}</li>
+    <li>OS: {{ ansible_facts['distribution'] }} {{ ansible_facts['distribution_version'] }}</li>
+  </ul>
+</body>
+</html>

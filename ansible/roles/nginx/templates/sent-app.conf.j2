@@ -1,0 +1,13 @@
+server {
+    listen {{ nginx_http_port }} default_server;
+    server_name _;
+    root {{ app_root }};
+    index index.html;
+
+    # Lets the load balancer test show which backend answered.
+    add_header X-Sent-Server {{ inventory_hostname }};
+
+    location / {
+        try_files $uri $uri/ =404;
+    }
+}
