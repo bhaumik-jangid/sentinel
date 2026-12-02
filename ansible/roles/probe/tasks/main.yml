@@ -1,0 +1,6 @@
+- name: Install health probe used by Nagios
+  tags: monitoring
+  ansible.builtin.copy:
+    src: sent-probe
+    dest: /usr/local/bin/sent-probe
+    mode: "0755"

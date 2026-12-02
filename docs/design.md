@@ -71,7 +71,7 @@ Scale reruns steps 2 to 7. Delete reverses them (Nagios, HAProxy, `terraform des
 ## Recovery flow
 1. Nagios: Nginx check fails, retries, HARD CRITICAL.
 2. Event handler `nagios/handlers/recover.sh <server> <state> <state_type>` acts only on HARD CRITICAL.
-3. Script POSTs an incident (`pending`), runs `recover.yml` with `-l <server>`, rechecks HTTP.
+3. Script records the incident (`pending`) and runs `recover.yml` with `-l <server>`; the playbook waits for port 80.
 4. Script POSTs the result (`recovered` or `failed`).
 5. On `failed`, Flask marks the server unhealthy; HAProxy health checks already stop traffic to it.
 
@@ -86,3 +86,13 @@ Recovery restarts Nginx only. A crashed container is out of scope.
 
 ## Test plan (phase 7)
 Run the demo script in `requirements.md`. Also confirm that after scaling or deleting one app, every other app's containers are unchanged.
+
+## Phase 4 notes
+- Nagios runs in `sent-nagios` (UI: http://127.0.0.1:8080/nagios4/, read-only, bound to loopback). Config is the packaged `nagios.cfg` plus `nagios/sent-base.cfg` and one generated `nagios/conf.d/<app>.cfg` per app.
+- Five services per server: Nginx process, HTTP, CPU, Memory, Disk. Host check is TCP 22. Timing: check 30s, retry 15s, 3 attempts, so a failure turns HARD in about a minute.
+- Process, CPU, memory and disk checks run `sent-probe` on the server over `check_by_ssh` (the Ansible `probe` role installs it). CPU, memory and disk are the host kernel's view, since containers share it.
+- Only the Nginx service has an event handler. Nagios runs it once when the service enters HARD CRITICAL; if recovery fails the service stays CRITICAL and no further attempts are made.
+- Incidents go to `logs/recovery.jsonl` (events `detected` and `finished`) and are POSTed to `$SENT_API_URL/api/incidents` when that is reachable. Phase 5 decides what the API does with them.
+- Monitoring is paused (config removed, Nagios reloaded) while an app is deployed, scaled or destroyed, and registered again after Ansible succeeds. Otherwise containers coming and going would trigger recoveries.
+- `scripts/destroy.sh <app>` is the teardown path; Nagios must be disconnected from an app network before Terraform can delete it.
+- `nagios/sent-base.cfg` defines a permanent host `sent-nagios` with a `Heartbeat` service. Nagios refuses to start with no hosts or services, and no app exists on first start. Dashboard code should ignore this host.

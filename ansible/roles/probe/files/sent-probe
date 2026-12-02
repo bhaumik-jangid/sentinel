@@ -1,0 +1,23 @@
+#!/bin/sh
+# Health probe that Nagios runs over SSH on a web server.
+#   sent-probe proc NAME          process is running
+#   sent-probe cpu|mem|disk WARN CRIT   percent used (cpu = 1-minute load per core)
+# Exit codes follow the Nagios plugin convention (0 OK, 1 WARNING, 2 CRITICAL, 3 UNKNOWN).
+# Containers share the host kernel, so cpu, mem and disk are the host's view.
+kind=$1
+case "$kind" in
+  proc)
+    for d in /proc/[0-9]*; do
+      if [ "$(cat "$d/comm" 2>/dev/null)" = "$2" ]; then echo "OK - $2 running"; exit 0; fi
+    done
+    echo "CRITICAL - $2 not running"; exit 2 ;;
+  cpu)  val=$(awk -v n="$(nproc)" '{printf "%d", $1 / n * 100}' /proc/loadavg) ;;
+  mem)  val=$(awk '/^MemTotal/ {t=$2} /^MemAvailable/ {a=$2} END {printf "%d", (t - a) / t * 100}' /proc/meminfo) ;;
+  disk) val=$(df -P / | awk 'NR==2 {gsub("%", "", $5); print $5}') ;;
+  *)    echo "UNKNOWN - usage: sent-probe proc NAME | cpu|mem|disk WARN CRIT"; exit 3 ;;
+esac
+warn=$2 crit=$3
+if   [ "$val" -ge "$crit" ]; then echo "CRITICAL - $kind ${val}% | $kind=${val}%;$warn;$crit"; exit 2
+elif [ "$val" -ge "$warn" ]; then echo "WARNING - $kind ${val}% | $kind=${val}%;$warn;$crit"; exit 1
+fi
+echo "OK - $kind ${val}% | $kind=${val}%;$warn;$crit"

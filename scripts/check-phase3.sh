@@ -5,14 +5,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 app=check-c
 command -v ansible-playbook >/dev/null || { echo "install ansible first"; exit 1; }
 
-cleanup() {
-  cd "$root/terraform"
-  terraform workspace select "$app" >/dev/null 2>&1 || return 0
-  terraform destroy -auto-approve -input=false -var app_name="$app" -var server_count=1 -var ssh_base_port=0 >/dev/null || true
-  terraform workspace select default >/dev/null
-  terraform workspace delete "$app" >/dev/null || true
-  rm -f "$root"/ansible/inventory/"$app".*ini
-}
+cleanup() { "$root/scripts/destroy.sh" "$app" >/dev/null || true; }
 trap cleanup EXIT
 
 "$root/scripts/build-image.sh" >/dev/null
