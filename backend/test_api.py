@@ -6,15 +6,18 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _tmp = tempfile.mkdtemp(prefix="sent-test-")
 os.environ["SENT_ROOT"] = _tmp
 os.environ["SENT_DB"] = str(Path(_tmp) / "test.db")
+os.environ["SENT_DIST"] = str(Path(_tmp) / "dist")
 os.environ["SENT_NAGIOS_URL"] = "http://127.0.0.1:9/none"  # nothing listens: Nagios "unreachable"
 
 import app as appmod  # noqa: E402  (must come after the environment is set)
 import db  # noqa: E402
 import incidents  # noqa: E402
+import infra  # noqa: E402
 import jobs  # noqa: E402
 import nagios  # noqa: E402
 
@@ -26,6 +29,11 @@ echo "stub ok $@"
 
 
 def setUpModule():
+    # Hermetic: whatever Docker is doing on this machine (e.g. a running sent-haproxy) must not matter.
+    for name, value in (("is_running", False), ("container_ips", {})):
+        patcher = mock.patch.object(infra, name, return_value=value)
+        patcher.start()
+        unittest.addModuleCleanup(patcher.stop)
     scripts = Path(_tmp) / "scripts"
     scripts.mkdir()
     for name in ("deploy.sh", "destroy.sh"):
@@ -68,8 +76,8 @@ class ApiTest(unittest.TestCase):
         self.assertEqual([s["name"] for s in servers], ["sent-shop-web-01", "sent-shop-web-02", "sent-shop-web-03"])
         self.assertEqual([s["ssh_port"] for s in servers], [2011, 2012, 2013])
         self.assertTrue(all(s["health"] == "unknown" for s in servers))  # Nagios unreachable in tests
-        log = self.client.get(f"/api/deployments/{r.json['deployment_id']}/log")
-        self.assertIn("stub ok shop 3 2010 production 8001", log.get_data(as_text=True))
+        with self.client.get(f"/api/deployments/{r.json['deployment_id']}/log") as log:
+            self.assertIn("stub ok shop 3 2010 production 8001", log.get_data(as_text=True))
 
     def test_validation(self):
         bad = [{"name": "Shop", "server_count": 2}, {"name": "a", "server_count": 2}, {"name": "x" * 22, "server_count": 2},
@@ -150,6 +158,51 @@ class ApiTest(unittest.TestCase):
                          log="c.log", detected_at="2026-01-01T12:00:00Z"))
         incidents.ingest(offset)
         self.assertEqual(self.client.get("/api/overview").json["active_incidents"], [])
+
+
+class ManualFixTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = appmod.create_app(background=False).test_client()
+
+    def test_failed_incident_stops_being_active_once_the_server_is_healthy(self):
+        jobs.wait_idle()
+        for table in ("servers", "applications", "incidents"):
+            db.execute(f"DELETE FROM {table}")
+        db.execute("INSERT INTO applications (id, name, server_count, environment, status, created_at) VALUES (1, 'fixme', 1, 'development', 'running', 'x')")
+        db.execute("INSERT INTO servers (app_id, name, ssh_port, config_status) VALUES (1, 'sent-fixme-web-01', 2011, 'configured')")
+        db.execute("INSERT INTO incidents (app_name, server_name, detected_at, resolved_at, recovery_action, result) "
+                   "VALUES ('fixme', 'sent-fixme-web-01', '2026-01-01T10:00:00Z', '2026-01-01T10:00:20Z', 'restart nginx', 'failed')")
+        svc = lambda status: {"sent-fixme-web-01": {"Nginx process": {"status": status, "plugin_output": ""}, "HTTP": {"status": status, "plugin_output": ""}}}
+        with mock.patch.object(nagios, "app_services", return_value=svc(nagios.CRITICAL)):
+            self.assertEqual(len(self.client.get("/api/overview").json["active_incidents"]), 1)
+        with mock.patch.object(nagios, "app_services", return_value=svc(nagios.OK)):
+            ov = self.client.get("/api/overview").json
+            self.assertEqual(ov["active_incidents"], [])
+            self.assertEqual(self.client.get("/api/incidents").json[0]["result"], "failed")  # history is kept
+
+
+class DashboardServingTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = appmod.create_app(background=False).test_client()
+
+    def test_explains_when_the_dashboard_is_not_built(self):
+        r = self.client.get("/")
+        self.assertEqual(r.status_code, 404)
+        self.assertIn("npm run build", r.json["error"])
+
+    def test_serves_built_files_and_keeps_api_errors_json(self):
+        dist = Path(_tmp) / "dist"
+        (dist / "assets").mkdir(parents=True, exist_ok=True)
+        (dist / "index.html").write_text("<html>sentinel</html>")
+        (dist / "assets" / "app.js").write_text("console.log(1)")
+        with self.client.get("/") as r:
+            self.assertIn("sentinel", r.get_data(as_text=True))
+        with self.client.get("/assets/app.js") as r:
+            self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.client.get("/assets/missing.js").status_code, 404)
+        self.assertEqual(self.client.get("/api/nothing").json, {"error": "not found"})
 
 
 class HealthSummaryTest(unittest.TestCase):

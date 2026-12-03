@@ -1,8 +1,11 @@
-"""Sentinel API. Run:  python3 backend/app.py   (listens on 127.0.0.1:5000, no authentication)."""
+"""Sentinel API and dashboard. Run:  python3 backend/app.py   (127.0.0.1:5000, no authentication).
+The dashboard is served from frontend/dist after `npm run build`."""
+import os
 import re
 import sqlite3
+from pathlib import Path
 
-from flask import Flask, jsonify, request, send_file
+from flask import Flask, jsonify, request, send_file, send_from_directory
 
 import db
 import incidents
@@ -15,6 +18,7 @@ RESERVED = {"default", "infra"}  # "default" is Terraform's own workspace, "infr
 ENVIRONMENTS = ("development", "production")
 MAX_APPS = 20  # ports 8001-8020
 BUSY = ("deploying", "scaling", "deleting")
+DIST = Path(os.environ.get("SENT_DIST", Path(__file__).resolve().parent.parent / "frontend" / "dist"))
 
 
 def _valid_count(v):
@@ -64,6 +68,16 @@ def create_app(background=True):
     @app.errorhandler(405)
     def bad_method(_):
         return err("method not allowed", 405)
+
+    @app.get("/")
+    def index():
+        if not (DIST / "index.html").exists():
+            return err("dashboard not built: cd frontend && npm install && npm run build", 404)
+        return send_from_directory(DIST, "index.html")
+
+    @app.get("/assets/<path:filename>")
+    def assets(filename):
+        return send_from_directory(DIST / "assets", filename)
 
     @app.get("/api/apps")
     def list_apps():
@@ -151,16 +165,20 @@ def create_app(background=True):
     def overview():
         apps = db.query("SELECT * FROM applications")
         health = {"healthy": 0, "unhealthy": 0, "recovering": 0, "pending": 0, "unknown": 0}
+        server_health = {}
         for a in apps:
             if a["status"] != "running":
                 continue
             for s in _server_views(a):
                 health[s["health"]] += 1
-        active = db.query(
+                server_health[s["name"]] = s["health"]
+        candidates = db.query(
             "SELECT * FROM incidents i WHERE app_name IN (SELECT name FROM applications) AND "
             "(result = 'pending' OR (result = 'failed' AND NOT EXISTS (SELECT 1 FROM incidents j "
             "WHERE j.server_name = i.server_name AND j.detected_at > i.detected_at AND j.result = 'recovered'))) "
             "ORDER BY detected_at DESC")
+        # A failed incident stays active only while its server is not healthy (it may have been fixed by hand).
+        active = [i for i in candidates if i["result"] == "pending" or server_health.get(i["server_name"]) != "healthy"]
         recent = db.query("SELECT * FROM incidents WHERE result = 'recovered' ORDER BY resolved_at DESC LIMIT 5")
         return jsonify(applications=len(apps),
                        servers=db.one("SELECT COUNT(*) AS n FROM servers")["n"],

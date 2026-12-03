@@ -105,3 +105,10 @@ Run the demo script in `requirements.md`. Also confirm that after scaling or del
 - Differences from the Phase 1 data model: `deployments` and `incidents` store `app_name` instead of a foreign key, so history survives deleting an app. Server health is not stored; it is read live from Nagios' JSON CGI. `servers.ip` is read from Docker on demand.
 - Incidents are not POSTed. Flask reads `logs/recovery.jsonl` every 2 seconds, so the API never has to listen beyond loopback. Replaying the file is safe.
 - Work still queued or running when Flask stops is marked failed on the next start; the app shows `failed` and can be retried (PATCH) or deleted.
+
+## Phase 6 notes
+- Dashboard: React 19 + Vite in `frontend/`, three tabs (Overview, Applications, Incidents), no router and no UI library. Every view polls the API every 3 seconds, keeps the last good data on a failed refresh, and shows an error banner when the API is unreachable.
+- Components are split into presentational parts (props in, markup out, tested with static rendering) and thin polling wrappers. `src/App.test.jsx` mounts the whole app in a simulated browser against a stubbed API.
+- Flask serves `frontend/dist` at `/`, so production is one URL (http://127.0.0.1:5000). In development `npm run dev` proxies `/api` to Flask.
+- The create form mirrors the API's name rules and shows a deployment preview (containers and network) before submitting. Deployment logs open in the page and refresh while a deploy runs.
+- A failed incident counts as active only while its server is not healthy, so fixing a server by hand clears it from Overview. The incident itself stays in the history.
