@@ -112,3 +112,8 @@ Run the demo script in `requirements.md`. Also confirm that after scaling or del
 - Flask serves `frontend/dist` at `/`, so production is one URL (http://127.0.0.1:5000). In development `npm run dev` proxies `/api` to Flask.
 - The create form mirrors the API's name rules and shows a deployment preview (containers and network) before submitting. Deployment logs open in the page and refresh while a deploy runs.
 - A failed incident counts as active only while its server is not healthy, so fixing a server by hand clears it from Overview. The incident itself stays in the history.
+
+## Phase 7 notes
+- `scripts/doctor.sh` checks tools, versions and ports. `scripts/start.sh` runs it, then brings everything up. `scripts/check-all.sh` runs every check and writes a dated report. `scripts/clean-clone-test.sh` runs them all from a fresh clone of the committed repo.
+- `deploy.sh` now runs `terraform init` when `terraform/.terraform` is missing, so the first deploy on a fresh clone works.
+- A simulated clean clone (fresh repo from the tree, real `.gitignore`) showed that every needed file is tracked, no keys, state files, databases or generated configs are, and executable bits survive.

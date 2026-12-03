@@ -10,6 +10,7 @@ case "$app" in default|infra) echo "'$app' is a reserved name" >&2; exit 2 ;; es
 "$root/scripts/nagios-app.sh" remove "$app"
 
 cd "$root/terraform"
+[ -d .terraform ] || terraform init -input=false >/dev/null   # first deploy on a fresh clone
 terraform workspace select -or-create "$app" >/dev/null
 terraform apply -auto-approve -input=false -var app_name="$app" -var server_count="$count" -var ssh_base_port="$base"
 servers=$(terraform output -json servers)
