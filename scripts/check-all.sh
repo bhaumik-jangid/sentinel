@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs every phase check and prints a summary (also saved to logs/check-report.txt).
-#   scripts/check-all.sh          all checks, about 25 minutes, needs Docker, Terraform and Ansible
+#   scripts/check-all.sh          all checks, about 12 minutes, needs Docker, Terraform and Ansible
 #   scripts/check-all.sh --quick  only the automated tests that need none of those (dashboard + backend)
 # SENT_CHECKS="a b" replaces the list of checks (used to test this script).
 set -uo pipefail

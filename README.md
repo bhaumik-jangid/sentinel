@@ -72,7 +72,7 @@ Generated files (`conf.d/*`, `ansible/inventory/*`, `logs/`, `.keys/`, state) ar
 ## Tests
 ```bash
 scripts/check-all.sh --quick     # dashboard + backend tests, no Docker needed (about 1 minute)
-scripts/check-all.sh             # everything, about 25 minutes; writes logs/check-report.txt
+scripts/check-all.sh             # everything, about 12 minutes; writes logs/check-report.txt
 scripts/clean-clone-test.sh      # the full suite from a fresh clone of the committed repo
 ```
 Details and the problems found along the way: [docs/testing.md](docs/testing.md).

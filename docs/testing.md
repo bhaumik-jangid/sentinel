@@ -11,11 +11,11 @@ Run `scripts/doctor.sh` first if something is missing.
 ## What each check proves
 | Check | Time | Proves |
 |---|---|---|
-| `check-phase2.sh` | ~2 min | image builds; Terraform creates `sent-` networks and containers; SSH + sudo work; scaling one app leaves another's containers untouched |
-| `check-phase3.sh` | ~3 min | one playbook run makes every container serve the app; a rerun changes nothing (idempotent); `--tags deploy`; `recover.yml` revives a stopped Nginx |
-| `check-phase4.sh` | ~6 min | all 5 services per server turn OK in Nagios; a stopped Nginx is restarted automatically and logged `recovered`; an unrepairable one is logged `failed` and stays CRITICAL; the other server is untouched |
-| `check-phase5.py` | ~8 min | through the API: 3 servers share traffic via HAProxy; a second app is isolated; scaling 3 to 5 leaves the other app's containers alone; deleting an app removes containers, network, Nagios, HAProxy and inventory entries |
-| `check-phase6.sh` | ~1 min | dashboard tests, production build, backend tests |
+| `check-phase2.sh` | ~1 min | image builds; Terraform creates `sent-` networks and containers; SSH + sudo work; scaling one app leaves another's containers untouched |
+| `check-phase3.sh` | ~1.5 min | one playbook run makes every container serve the app; a rerun changes nothing (idempotent); `--tags deploy`; `recover.yml` revives a stopped Nginx |
+| `check-phase4.sh` | ~4 min | all 5 services per server turn OK in Nagios; a stopped Nginx is restarted automatically and logged `recovered`; an unrepairable one is logged `failed` and stays CRITICAL; the other server is untouched |
+| `check-phase5.py` | ~5.5 min | through the API: 3 servers share traffic via HAProxy; a second app is isolated; scaling 3 to 5 leaves the other app's containers alone; deleting an app removes containers, network, Nagios, HAProxy and inventory entries |
+| `check-phase6.sh` | ~10 s | dashboard tests, production build, backend tests |
 
 Automated tests: `backend/test_api.py` (12: validation, port allocation, scaling locks, failed deploys, history kept after delete,
 incident ingest, active-incident rules, dashboard serving, health summary) and `frontend/src/*.test.jsx` (19: views rendered from data,
@@ -25,12 +25,20 @@ Not automated: the dashboard in a real browser against real containers ([demo.md
 visual.
 
 ## Results
-Every check passed on the author's machine while each phase was built. To record a dated run, execute `scripts/check-all.sh`
-and paste `logs/check-report.txt` here:
+Every check passed on the author's machine while each phase was built. Latest full run, from a fresh clone of the committed repo
+(about 12 minutes in total):
 
 ```
-(paste report)
+Sentinel checks, 2026-12-03T15:08:59Z, commit d3f03be (fresh clone: scripts/clean-clone-test.sh)
+scripts/check-phase2.sh        PASS     49s
+scripts/check-phase3.sh        PASS     80s
+scripts/check-phase4.sh        PASS    253s
+scripts/check-phase5.py        PASS    323s
+scripts/check-phase6.sh        PASS      9s
+ALL PASSED
 ```
+
+To record a new run, execute `scripts/check-all.sh` and paste `logs/check-report.txt` here.
 
 ## Problems found while testing, and the fixes
 | Phase | Problem | Cause | Fix |
