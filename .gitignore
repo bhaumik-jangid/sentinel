@@ -19,3 +19,5 @@ haproxy/haproxy.cfg
 logs/
 .keys/
 docker/webserver/authorized_keys
+haproxy/conf.d/*
+!haproxy/conf.d/.gitkeep

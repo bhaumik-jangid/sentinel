@@ -16,16 +16,13 @@ mkdir -p "$HOME" "$LOG_DIR"
 
 now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 
-# One JSON line per event in recovery.jsonl; also POSTed to the API when SENT_API_URL is set and reachable.
+# One JSON line per event in recovery.jsonl; the Sentinel backend reads that file.
 emit() {
   echo "$1" >> "$LOG_DIR/recovery.jsonl"
-  if [ -n "${SENT_API_URL:-}" ]; then
-    curl -fsS --max-time 3 -X POST -H 'Content-Type: application/json' -d "$1" "$SENT_API_URL/api/incidents" >/dev/null 2>&1
-  fi
-  return 0
 }
 
-emit "{\"event\":\"detected\",\"app\":\"$app\",\"server\":\"$server\",\"at\":\"$(now)\",\"action\":\"restart nginx\",\"result\":\"pending\"}"
+detected_at=$(now)
+emit "{\"event\":\"detected\",\"app\":\"$app\",\"server\":\"$server\",\"at\":\"$detected_at\",\"action\":\"restart nginx\",\"result\":\"pending\"}"
 
 ansible_log="$LOG_DIR/recover-$server-$(date +%s).log"
 cd "$ANSIBLE_DIR" || exit 1
@@ -35,5 +32,5 @@ else
   result=failed
 fi
 
-emit "{\"event\":\"finished\",\"app\":\"$app\",\"server\":\"$server\",\"at\":\"$(now)\",\"action\":\"restart nginx\",\"result\":\"$result\",\"log\":\"$(basename "$ansible_log")\"}"
+emit "{\"event\":\"finished\",\"app\":\"$app\",\"server\":\"$server\",\"at\":\"$(now)\",\"action\":\"restart nginx\",\"result\":\"$result\",\"log\":\"$(basename "$ansible_log")\",\"detected_at\":\"$detected_at\"}"
 [ "$result" = recovered ]

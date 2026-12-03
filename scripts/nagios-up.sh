@@ -10,8 +10,6 @@ docker network inspect sent-infra-network >/dev/null 2>&1 || docker network crea
 docker rm -f sent-nagios >/dev/null 2>&1 || true
 
 docker run -d --name sent-nagios --network sent-infra-network \
-  --add-host host.docker.internal:host-gateway \
-  -e SENT_API_URL="${SENT_API_URL:-http://host.docker.internal:5000}" \
   -p 127.0.0.1:8080:80 \
   -v "$root/nagios/sent-base.cfg:/etc/nagios4/sent-base.cfg:ro" \
   -v "$root/nagios/conf.d:/etc/nagios4/sent.d:ro" \

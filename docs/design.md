@@ -51,7 +51,6 @@ incidents(id PK, app_id FK, server_id FK, detected_at, resolved_at, recovery_act
 | DELETE | `/api/apps/<name>` | teardown |
 | GET | `/api/apps/<name>/servers` | servers with status and metrics |
 | GET | `/api/incidents` | history |
-| POST | `/api/incidents` | called by the recovery script to record start and result |
 
 Deploy, scale and delete run in a background thread and return `202` with a deployment id. The dashboard polls.
 
@@ -96,3 +95,13 @@ Run the demo script in `requirements.md`. Also confirm that after scaling or del
 - Monitoring is paused (config removed, Nagios reloaded) while an app is deployed, scaled or destroyed, and registered again after Ansible succeeds. Otherwise containers coming and going would trigger recoveries.
 - `scripts/destroy.sh <app>` is the teardown path; Nagios must be disconnected from an app network before Terraform can delete it.
 - `nagios/sent-base.cfg` defines a permanent host `sent-nagios` with a `Heartbeat` service. Nagios refuses to start with no hosts or services, and no app exists on first start. Dashboard code should ignore this host.
+
+## Phase 5 notes
+- **HAProxy** runs as `sent-haproxy` on `sent-infra-network`, attached to every app network. Base settings are `haproxy/00-base.cfg`; each app adds a generated `haproxy/conf.d/<app>.cfg` with its own frontend port and backend. Ports 8001 to 8020 and the stats page (8404) are published on loopback only, so at most 20 apps.
+- Backend servers are re-resolved through Docker DNS and health-checked with `GET /` every 5 seconds. A server that fails twice drops out until it passes twice again, which is how a failed recovery stops receiving traffic.
+- During a scale, HAProxy keeps serving. Only Nagios monitoring is paused.
+- **Flask** (`backend/`, `python3 backend/app.py`, 127.0.0.1:5000, no auth) runs `deploy.sh` / `destroy.sh` on one worker thread. One at a time, because Terraform keeps its current workspace in a shared directory. A deploy only counts as done after an HTTP request through HAProxy succeeds (skipped if `sent-haproxy` is not running).
+- App names `default` (Terraform's own workspace) and `infra` (`sent-infra-network`) are reserved.
+- Differences from the Phase 1 data model: `deployments` and `incidents` store `app_name` instead of a foreign key, so history survives deleting an app. Server health is not stored; it is read live from Nagios' JSON CGI. `servers.ip` is read from Docker on demand.
+- Incidents are not POSTed. Flask reads `logs/recovery.jsonl` every 2 seconds, so the API never has to listen beyond loopback. Replaying the file is safe.
+- Work still queued or running when Flask stops is marked failed on the next start; the app shows `failed` and can be retried (PATCH) or deleted.

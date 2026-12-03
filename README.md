@@ -36,3 +36,20 @@ One commit per phase on `main`, tagged `phase-N`.
 | phase-5 | HAProxy + Flask |
 | phase-6 | React dashboard |
 | phase-7 | Testing + docs |
+
+## Running it
+Needs Docker, Terraform (1.4+), Ansible, and Flask (`sudo apt install python3-flask`).
+
+```bash
+scripts/build-image.sh        # sent-webserver image + SSH key
+scripts/nagios-up.sh          # monitoring, UI at http://127.0.0.1:8080/nagios4/
+scripts/haproxy-up.sh         # load balancer, stats at http://127.0.0.1:8404/
+python3 backend/app.py        # API on 127.0.0.1:5000
+
+curl -X POST localhost:5000/api/apps -H 'Content-Type: application/json' \
+     -d '{"name":"my-store","server_count":3,"environment":"development"}'
+curl localhost:8001/          # first app is served on 8001
+```
+
+Per-phase checks: `scripts/check-phase2.sh` to `check-phase4.sh`, `scripts/check-phase5.py`.
+Backend tests: `cd backend && python3 -m unittest -v`.
