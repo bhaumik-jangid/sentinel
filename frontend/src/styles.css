@@ -45,3 +45,16 @@ input.count { width: 56px; display: inline-block; margin-right: 6px; padding: 4p
 dl { display: grid; grid-template-columns: 110px 1fr; gap: 6px 12px; margin: 0; } dt { color: var(--muted); } dd { margin: 0; word-break: break-all; }
 .row { display: flex; justify-content: space-between; align-items: center; }
 pre { background: var(--bg); padding: 10px; border-radius: 6px; max-height: 360px; overflow: auto; font-size: 12px; margin: 0; }
+
+header .spacer { flex: 1; }
+header a { color: var(--muted); text-decoration: none; margin-left: 4px; }
+header a:hover { color: var(--accent); }
+tr.clickable { cursor: pointer; } tr.clickable:hover td { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.chev { display: inline-block; width: 12px; color: var(--muted); }
+tr.detail td { background: var(--bg); padding: 10px 14px; }
+table.inner { background: var(--card); } table.inner th, table.inner td { padding: 5px 10px; font-size: 13px; }
+.bar-row { display: grid; grid-template-columns: 200px 1fr 28px; gap: 10px; align-items: center; margin: 4px 0; }
+.bar { background: var(--bg); border-radius: 4px; height: 14px; overflow: hidden; }
+.fill { display: block; height: 100%; background: var(--accent); } .fill.zero { background: var(--bad); width: 3px !important; }
+.bar-count { text-align: right; color: var(--muted); }
+.ok { color: var(--good); }

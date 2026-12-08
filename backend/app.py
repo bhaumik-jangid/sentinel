@@ -3,6 +3,7 @@ The dashboard is served from frontend/dist after `npm run build`."""
 import os
 import re
 import sqlite3
+from collections import Counter
 from pathlib import Path
 
 from flask import Flask, jsonify, request, send_file, send_from_directory
@@ -138,6 +139,39 @@ def create_app(background=True):
         db.execute("UPDATE applications SET status = 'deleting' WHERE id = ?", (a["id"],))
         dep = jobs.submit(name, "delete")
         return jsonify(deployment_id=dep, app=_app_json(find(name))), 202
+
+    @app.post("/api/apps/<name>/redeploy")
+    def redeploy(name):
+        """Re-run the idempotent deploy for the application: puts every server back to the configured state."""
+        a = find(name)
+        if not a:
+            return err("not found", 404)
+        if a["status"] in BUSY:
+            return err(f"application is {a['status']}; wait for it to finish", 409)
+        db.execute("UPDATE applications SET status = 'scaling' WHERE id = ?", (a["id"],))
+        dep = jobs.submit(name, "scale")
+        return jsonify(deployment_id=dep, app=_app_json(find(name))), 202
+
+    @app.post("/api/apps/<name>/probe")
+    def probe(name):
+        """Send separate requests through the application's HAProxy port and report which server answered each."""
+        a = find(name)
+        if not a:
+            return err("not found", 404)
+        if a["status"] != "running":
+            return err("application is not running", 409)
+        n = (request.get_json(silent=True) or {}).get("requests", 12)
+        if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= 50:
+            return err("requests must be an integer from 1 to 50", 400)
+        counts = Counter(h for h in infra.probe(jobs.http_port(a["id"]), n) if h)
+        expected = [s["name"] for s in db.query("SELECT name FROM servers WHERE app_id = ? ORDER BY name", (a["id"],))]
+        answered = sum(counts.values())
+        return jsonify(requests=n, answered=answered, failed=n - answered, by_server=dict(counts),
+                       expected=expected, silent=[e for e in expected if e not in counts])
+
+    @app.get("/api/config")
+    def config():
+        return jsonify(nagios_ui=nagios.UI_URL, haproxy_stats="http://127.0.0.1:8404/")
 
     @app.get("/api/apps/<name>/servers")
     def servers(name):

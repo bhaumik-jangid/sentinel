@@ -5,12 +5,42 @@
       ansible.builtin.apt:
         name: nginx
         state: present
+        install_recommends: false   # matches how the image pre-downloaded it
         update_cache: true
-        cache_valid_time: 3600
+        cache_valid_time: 31536000  # the image ships fresh package lists; only refresh them if a year old
+      register: nginx_install
+      until: nginx_install is succeeded
+      retries: 3
+      delay: 5
   rescue:
     - name: Report install failure
       ansible.builtin.fail:
         msg: "Nginx install failed on {{ inventory_hostname }}. Does the container have internet access?"
+
+# The package can look installed while its program is gone; dpkg would then think there is nothing to do.
+- name: Check the Nginx program is present
+  tags: install
+  ansible.builtin.stat:
+    path: /usr/sbin/nginx
+  register: nginx_program
+
+- name: Reinstall Nginx when its program is missing
+  tags: install
+  ansible.builtin.command: apt-get install -y --reinstall --no-install-recommends nginx
+  when: not nginx_program.stat.exists
+  changed_when: true
+
+- name: Look for the Nginx program
+  tags: install
+  ansible.builtin.stat:
+    path: /usr/sbin/nginx
+  register: nginx_binary
+
+# dpkg may still list the package as installed after its files were deleted; apt alone would then do nothing.
+- name: Reinstall Nginx when its program is missing
+  tags: install
+  ansible.builtin.command: apt-get install -y --reinstall --no-install-recommends nginx
+  when: not nginx_binary.stat.exists
 
 - name: Remove default site
   tags: config

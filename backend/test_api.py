@@ -23,7 +23,7 @@ import nagios  # noqa: E402
 
 STUB = """#!/bin/bash
 # stub for deploy.sh / destroy.sh: $1 is the app name
-case "$1" in bad-*) echo "stub failure"; exit 1 ;; slow-*) sleep 2 ;; esac
+case "$1" in bad-*) echo "stub failure"; exit 1 ;; slow-*) sleep 2 ;; hang-*) sleep 60 ;; esac
 echo "stub ok $@"
 """
 
@@ -122,6 +122,16 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.client.delete("/api/apps/bad-app").status_code, 202)  # stub fails deletes of bad-* too
         self.wait_status("bad-app", "failed")
 
+    def test_hung_script_is_stopped_and_does_not_block_the_queue(self):
+        started = time.time()
+        with mock.patch.object(jobs, "JOB_TIMEOUT", 1):
+            self.create("hang-app"), self.wait_status("hang-app", "failed", timeout=15)
+            self.assertLess(time.time() - started, 15)  # the script sleeps 60 s, so it really was stopped
+            dep = self.client.get("/api/deployments?app=hang-app").json[0]
+            with self.client.get(f"/api/deployments/{dep['id']}/log") as log:
+                self.assertIn("TIMED OUT", log.get_data(as_text=True))
+            self.create("after-hang"), self.wait_status("after-hang", "running")  # the worker is free again
+
     def test_delete_removes_app_but_keeps_history(self):
         self.create("gone"), self.wait_status("gone", "running")
         self.client.delete("/api/apps/gone"), self.wait_status("gone", None)
@@ -158,6 +168,63 @@ class ApiTest(unittest.TestCase):
                          log="c.log", detected_at="2026-01-01T12:00:00Z"))
         incidents.ingest(offset)
         self.assertEqual(self.client.get("/api/overview").json["active_incidents"], [])
+
+
+class MonitoringViewsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.client = appmod.create_app(background=False).test_client()
+
+    def setUp(self):
+        jobs.wait_idle()
+        for table in ("servers", "applications"):
+            db.execute(f"DELETE FROM {table}")
+        db.execute("INSERT INTO applications (id, name, server_count, environment, status, created_at) VALUES (1, 'lb', 3, 'development', 'running', 'x')")
+        for n in (1, 2, 3):
+            db.execute("INSERT INTO servers (app_id, name, ssh_port, config_status) VALUES (1, ?, ?, 'configured')", (f"sent-lb-web-0{n}", 2010 + n))
+
+    def test_probe_reports_spread_and_silent_servers(self):
+        answers = ["sent-lb-web-01", "sent-lb-web-02", "sent-lb-web-01", None]
+        with mock.patch.object(infra, "probe", return_value=answers) as p:
+            r = self.client.post("/api/apps/lb/probe", json={"requests": 4})
+        p.assert_called_once_with(8001, 4)
+        self.assertEqual(r.json["by_server"], {"sent-lb-web-01": 2, "sent-lb-web-02": 1})
+        self.assertEqual((r.json["answered"], r.json["failed"]), (3, 1))
+        self.assertEqual(r.json["silent"], ["sent-lb-web-03"])  # never answered: not in rotation
+
+    def test_probe_validation(self):
+        for body in ({"requests": 0}, {"requests": 51}, {"requests": "5"}, {"requests": True}):
+            self.assertEqual(self.client.post("/api/apps/lb/probe", json=body).status_code, 400, body)
+        self.assertEqual(self.client.post("/api/apps/none/probe").status_code, 404)
+        db.execute("UPDATE applications SET status = 'failed'")
+        self.assertEqual(self.client.post("/api/apps/lb/probe").status_code, 409)
+
+    def test_redeploy_reruns_the_deploy_and_respects_busy(self):
+        r = self.client.post("/api/apps/lb/redeploy")
+        self.assertEqual(r.status_code, 202)
+        self.assertEqual(r.json["app"]["status"], "scaling")
+        self.assertEqual(self.client.post("/api/apps/lb/redeploy").status_code, 409)
+        jobs.wait_idle()
+        self.assertEqual(self.client.get("/api/apps/lb").json["status"], "running")
+        self.assertEqual(self.client.post("/api/apps/none/redeploy").status_code, 404)
+
+    def test_config_gives_the_monitoring_links(self):
+        got = self.client.get("/api/config").json
+        self.assertTrue(got["nagios_ui"].endswith("/"))
+        self.assertIn("8404", got["haproxy_stats"])
+
+    def test_servers_carry_nagios_check_details(self):
+        svc = {"status": nagios.CRITICAL, "plugin_output": "CRITICAL - nginx not running", "state_type": 0,
+               "current_attempt": 2, "max_attempts": 3, "last_check": 1796631817000, "next_check": 1796631832000}
+        live = {"sent-lb-web-01": {"Nginx process": svc, "HTTP": {**svc, "status": nagios.OK, "state_type": 1, "current_attempt": 1}}}
+        with mock.patch.object(nagios, "app_services", return_value=live):
+            first = self.client.get("/api/apps/lb/servers").json[0]
+        check = first["checks"]["Nginx process"]
+        self.assertEqual((check["state"], check["hard"], check["attempt"]), ("CRITICAL", False, "2/3"))
+        self.assertEqual(check["output"], "CRITICAL - nginx not running")
+        self.assertTrue(check["last_check"].endswith("Z"))
+        self.assertEqual(first["health"], "unhealthy")
+        self.assertEqual(first["checks"]["HTTP"]["hard"], True)
 
 
 class ManualFixTest(unittest.TestCase):

@@ -5,7 +5,9 @@ server {
     index index.html;
 
     # Lets the load balancer test show which backend answered.
-    add_header X-Sent-Server {{ inventory_hostname }};
+    add_header X-Sent-Server {{ inventory_hostname }} always;
+    # No browser caching: every refresh goes through the load balancer to a server.
+    add_header Cache-Control "no-store" always;
 
     location / {
         try_files $uri $uri/ =404;

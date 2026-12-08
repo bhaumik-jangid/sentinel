@@ -30,7 +30,7 @@ creates an isolated Docker network and that many Docker containers for the appli
 with Ansible (installs and configures Nginx and deploys the application page), registers the servers with Nagios for
 monitoring, puts them behind HAProxy for load balancing, and verifies that the application answers. Afterwards it
 keeps watching the servers. If Nginx stops on a server, Nagios detects it, an event handler runs an Ansible recovery
-playbook that restarts Nginx, and the incident and its result are recorded and shown on the dashboard. If recovery
+playbook that repairs the server (it restarts Nginx and puts back whatever is missing), and the incident and its result are recorded and shown on the dashboard. If recovery
 fails, the incident is recorded as failed, the server stays marked unhealthy and HAProxy keeps traffic away from it.
 
 Several applications can exist at the same time. Each has its own network, containers, inventory, monitoring entries,
@@ -66,7 +66,8 @@ Scope (in)
   - A local infrastructure automation platform on one Linux machine running Docker.
   - Multiple independent Nginx-based applications, each with its own Docker network and containers.
   - Create, deploy, view servers, monitor, scale (1 to 5 servers) and delete applications from a dashboard.
-  - Automated recovery that restarts a failed Nginx service.
+  - Automated recovery that repairs a failed web server by re-applying its configuration (restarting Nginx, restoring its configuration
+    and website files, reinstalling Nginx if it is missing).
 
 Scope (out, deliberately not built)
   - Kubernetes, multi-host or cloud deployment (AWS was an optional extension and is not implemented).
@@ -88,7 +89,7 @@ Each technology has exactly one responsibility. "Do not make three tools perform
   Ansible: configures the containers over SSH (agentless): installs and configures Nginx, deploys the application files,
     installs a health probe, and performs recovery. Uses roles, handlers, tags, facts, variables, prompts, blocks and
     environment variables.
-  Nagios Core 4.4.6: monitors every server and decides when it is unhealthy (retries, then HARD CRITICAL). It does not fix
+  Nagios Core 4.4.6 (the open-source Nagios engine; the commercial Nagios XI is a separate product built on top of it and is not used): monitors every server and decides when it is unhealthy (retries, then HARD CRITICAL). It does not fix
     anything itself; it triggers the event handler.
   HAProxy (official haproxy:lts image): distributes traffic across an application's servers and removes servers that fail
     health checks.
@@ -131,7 +132,7 @@ Author's development environment (what the project was built and verified on)
   generated Ansible inventory -> Ansible playbook over SSH -> Nginx and app configured -> Nagios registration ->
   HAProxy backend -> HTTP check through HAProxy -> status saved.
   Monitoring and recovery: Nagios checks servers -> on HARD CRITICAL of the Nginx service, event handler recover.sh ->
-  Ansible recover.yml restarts Nginx -> result written to logs/recovery.jsonl -> Flask reads the file -> incident shown.
+  Ansible recover.yml re-applies the server's configuration -> result written to logs/recovery.jsonl -> Flask reads the file -> incident shown.
 
 5.4 The boundary rule
   "Terraform creates infrastructure, Ansible configures it, Nagios monitors it, and the recovery handler coordinates repair."
@@ -181,7 +182,8 @@ Author's development environment (what the project was built and verified on)
   9. The worker checks that an HTTP request through the application's HAProxy port returns 200 (skipped if HAProxy is not
      running). The server rows are stored and the status becomes "running". Any failure sets the status to "failed" and
      keeps the log.
-  A deployment typically takes one to two minutes, dominated by installing Nginx in each container.
+  The Nginx packages and package lists are shipped inside the sent-webserver image, so installing Nginx needs no internet access
+  inside the containers. The duration depends mainly on the number of servers.
 
 6.2 Scale an application (PATCH /api/apps/<name> with server_count)
   The same deploy script runs again with the new count. Terraform adds or removes containers (existing containers are not
@@ -220,11 +222,18 @@ Author's development environment (what the project was built and verified on)
   4. Nagios calls the event handler nagios/handlers/recover.sh on every soft failure and state change, but the handler acts only on
      HARD CRITICAL, which happens once per failure; it exits immediately for any other state and validates its arguments first.
   5. The handler writes a "detected" event, then runs "ansible-playbook recover.yml -l <that server>" using the
-     container-name inventory. The playbook restarts Nginx and waits for port 80.
+     container-name inventory. The playbook re-applies the server's configuration (restoring whatever is missing and starting Nginx) and waits for port 80.
   6. The handler writes a "finished" event with result recovered or failed and the name of the Ansible log file.
   7. Flask reads logs/recovery.jsonl every 2 seconds and stores incidents; the dashboard shows them.
   8. Nagios's next check returns OK and the server shows healthy again; HAProxy puts it back in rotation.
-  Measured in a real run: the Ansible restart took about 3 seconds; a failed recovery took about 17 seconds (15 of them
+  The repair playbook uses the same roles as a normal deployment, so it puts back whatever is missing: Nginx's package and program
+  (reinstalled from packages kept in the image, so no internet is needed), the site configuration and the website files, and then starts
+  Nginx. It was tested by breaking Nginx six ways (stopped, killed, configuration corrupted, website files deleted, uninstalled, program
+  deleted) and checking that the site answered again after each repair.
+  Scope: the event handler is attached to the Nginx process check. A fault that leaves Nginx running but broken (for example deleted
+  website files) is seen by the HTTP check and HAProxy stops using that server, but the automatic repair is not triggered by the HTTP
+  check; the Reapply button in the dashboard (POST /api/apps/<name>/redeploy) repairs it. The recorded action label is "restart nginx".
+  Measured in a real run with the earlier restart-only repair: the Ansible restart took about 3 seconds; a failed recovery took about 17 seconds (15 of them
   waiting for port 80 that never opened).
   If recovery fails: the incident is "failed", the service stays CRITICAL, no further attempts are made (the handler acts
   only on entering HARD CRITICAL), HAProxy keeps the server out, and the incident counts as active on the dashboard
@@ -233,6 +242,9 @@ Author's development environment (what the project was built and verified on)
   the Docker host; such a case shows up as a failed incident.
 
 6.7 Restarts of the platform
+  Every job has a time limit (SENT_JOB_TIMEOUT, default 600 seconds). A job that exceeds it has its whole process group stopped
+  (terminate first so Terraform can release its state lock, then kill), is logged as timed out and marked failed, so one hung job
+  cannot block the single worker. The application can then be deleted or scaled again.
   If the Flask process stops while a job is queued or running, the job and its application are marked failed at the next
   start; the application can be scaled again (retry) or deleted. Web containers have no restart policy and no init system,
   so they do not come back by themselves after a host reboot.
@@ -272,13 +284,19 @@ restart is safe because ingestion is idempotent.
   GET    /api/apps/<name>               one application
   PATCH  /api/apps/<name>               scale; body: server_count; returns 202
   DELETE /api/apps/<name>               tear down; returns 202
-  GET    /api/apps/<name>/servers       servers with ip, health, per-service status, cpu/memory/disk percentages, config status
+  POST   /api/apps/<name>/redeploy      re-run the idempotent deploy for the application; returns 202
+  POST   /api/apps/<name>/probe         body: requests (1 to 50, default 12); sends separate requests through the application's HAProxy
+                                        port and returns how many each server answered and which expected servers never answered
+  GET    /api/config                    links to the Nagios UI and the HAProxy statistics page
+  GET    /api/apps/<name>/servers       servers with ip, health, per-service status, a "checks" object (for every Nagios check: state,
+                                        whether it is HARD, retry counter such as 2/3, Nagios output, last and next check time),
+                                        cpu/memory/disk percentages, config status
   GET    /api/overview                  totals, health counts, active incidents, recent recoveries
   GET    /api/incidents                 up to 100 newest incidents (optional ?app=<name>)
   GET    /api/deployments               up to 100 newest deployments (optional ?app=<name>)
   GET    /api/deployments/<id>/log      plain-text log of one deployment
   Errors are JSON {"error": "..."}: 400 invalid input, 404 not found, 409 conflict (duplicate name, application busy, 20-application limit).
-  That is 7 API paths and 10 method-and-path combinations.
+  That is 10 API paths and 13 method-and-path combinations.
 
 
 9. COMPONENT DETAILS
@@ -291,7 +309,8 @@ restart is safe because ingestion is idempotent.
   outputs.tf: "servers", a list of name, ip and ssh_port for every container (used to generate inventories and configs).
 
 9.2 Docker images (docker/)
-  sent-webserver: Ubuntu 24.04 with openssh-server, sudo and python3; user "ansible" with passwordless sudo and key-only SSH
+  sent-webserver: Ubuntu 24.04 with openssh-server, sudo and python3, plus the package lists and the downloaded (not installed)
+    Nginx packages so Ansible can install Nginx without internet access; user "ansible" with passwordless sudo and key-only SSH
     login (password login and root login disabled); runs sshd. Nginx is not in the image; Ansible installs it. The public key
     is generated by scripts/build-image.sh into .keys/ (never committed) and copied into the image.
   sent-nagios: Ubuntu 24.04 with Nagios Core 4, the monitoring plugins, Apache (for the web UI), ansible-core, an SSH client
@@ -304,9 +323,12 @@ restart is safe because ingestion is idempotent.
   site.yml: hosts all (the inventory file selects the application); become; environment DEBIAN_FRONTEND=noninteractive;
     vars_prompt welcome_message (skipped when passed with -e); pre-tasks wait_for_connection (60 s) and fact gathering, both
     tagged always; roles nginx, app, probe.
-  recover.yml: restart Nginx (service provider "service" because containers have no systemd) and wait for port 80; used with -l <server>.
-  Role nginx: install the package inside a block with a rescue that fails with a clear message; remove the default site;
-    template /etc/nginx/conf.d/sent-app.conf (listen 80, root /var/www/sent-app, X-Sent-Server header); start Nginx;
+  recover.yml: re-applies the nginx, app and probe roles (the same as site.yml, without the prompt) and waits for port 80; used with
+    -l <server>. This restores a missing package, program, configuration or website files as well as restarting Nginx.
+  Role nginx: install the package (from the packages shipped in the image, without recommended extras, retried up to 3 times) inside a
+    block with a rescue that fails with a clear message; reinstall it if the program file is missing; remove the default site;
+    template /etc/nginx/conf.d/sent-app.conf (listen 80, root /var/www/sent-app, X-Sent-Server header, Cache-Control no-store so
+    browsers never cache the page); start Nginx;
     handler "restart nginx" when configuration changes. Tags install and config.
   Role app: create the web root; template the default page (application name, welcome message, server name, environment, OS
     from facts) or copy a custom directory if app_src_dir is defined; write /etc/sent-app.env with APP_NAME and APP_ENV.
@@ -337,18 +359,19 @@ restart is safe because ingestion is idempotent.
 
 9.6 Backend (backend/)
   app.py: the Flask application and all routes, input validation, health and overview assembly, serving of the dashboard.
-  jobs.py: the single worker thread and queue; runs the scripts, writes deployment logs, verifies through HAProxy, stores results;
+  jobs.py: the single worker thread and queue, with a per-job time limit; runs the scripts, writes deployment logs, verifies through HAProxy, stores results;
     marks interrupted work as failed at startup; guards against writing onto a removed or re-used application.
   db.py: small SQLite helper (one short-lived connection per call). schema.sql: the four tables.
   nagios.py: reads Nagios's JSON status interface and turns it into server health and metrics.
   infra.py: asks Docker whether a container is running and for container addresses; degrades to safe defaults without Docker.
   incidents.py: ingests logs/recovery.jsonl into the incidents table.
-  test_api.py: 12 automated tests using stub scripts instead of Terraform and Docker.
+  test_api.py: 18 automated tests using stub scripts instead of Terraform and Docker.
 
 9.7 Dashboard (frontend/)
   React 19 and Vite 7, no router and no UI library. Three tabs.
   Overview: five headline numbers (applications, server containers, healthy servers, unhealthy servers, active incidents), active
     incidents and recent recovery events.
+  A header with links to the Nagios UI and the HAProxy statistics page.
   Applications: create form with live validation and a deployment preview (the containers and network that will be created);
     table of applications with status, environment, a scale control, the HAProxy link, last deployment and delete; selecting an
     application shows its servers (container, IP, health, Nginx and HTTP status, CPU, RAM, disk, Ansible status), its
@@ -357,7 +380,7 @@ restart is safe because ingestion is idempotent.
   Every view polls the API every 3 seconds, keeps the last good data when a refresh fails and shows an error banner when the API
   is unreachable. Flask serves the built dashboard at /, so production is one URL; in development "npm run dev" proxies /api.
   Source files: App, Overview, Applications, Incidents, Badge (status badges and error banner), api (API client), usePolling
-  (polling hook), format (helpers), main, styles, plus two test files (19 tests).
+  (polling hook), format (helpers), main, styles, plus two test files (28 tests), and useConfig (links to Nagios and HAProxy).
 
 9.8 Scripts (scripts/)
   start.sh            check prerequisites, build image, start Nagios and HAProxy, build dashboard if needed, run the API
@@ -400,14 +423,15 @@ Size: roughly 85 tracked files; about 1,050 lines of Python, 520 of shell, 650 o
 11. TESTING AND VERIFICATION
 ============================
 Automated unit and integration tests
-  Backend, 12 tests (Python unittest, stub scripts, no Docker needed, about 3.5 seconds): input validation, creation and server
+  Backend, 18 tests (Python unittest, stub scripts, no Docker needed, about 4.5 seconds): input validation, creation and server
   listing, duplicate and unknown names, port-slot allocation and reuse after delete, scaling and the busy-application lock, failed
   deployments, history kept after deletion, incident ingestion (idempotent, partial lines ignored, older formats), active-incident
   rules (including clearing after a manual fix), dashboard serving, health summarising. The tests are independent of the machine's
   Docker state.
-  Dashboard, 19 tests (Vitest): 14 render the views from data (overview numbers, server table, deployment preview, incident and
-  deployment tables, helpers, API client behaviour); 5 mount the whole app in a simulated browser against a stubbed API (loading,
-  error banner, selecting an application, form validation and posting, scaling and a refused delete).
+  Dashboard, 28 tests (Vitest): 19 render the views from data (overview numbers, server table, Nagios check details, load-balancing
+  bars, deployment preview, incident and deployment tables, helpers, API client behaviour); 9 mount the whole app in a simulated
+  browser against a stubbed API (loading, error banner, selecting an application, form validation and posting, scaling, a refused
+  delete, header links, expanding a server to its Nagios checks, the load-balancing test, reapplying configuration).
 End-to-end checks (they create real containers; each cleans up after itself)
   Phase 2 (49 s): the image builds, Terraform creates sent- networks and containers, SSH and sudo work, scaling one application leaves
     another's containers untouched.
@@ -433,6 +457,7 @@ Problems found during testing and how they were fixed
   - Phase 5: a job finishing late could write servers onto a re-used application slot; fixed with an identity check.
   - Phase 6: backend tests failed when HAProxy happened to be running locally; fixed by isolating tests from Docker.
   - Phase 6: a failed incident stayed "active" after a manual repair; fixed so it is active only while the server is not healthy.
+  - Phase 7: a deploy sat in the Nginx install step for minutes because each container downloaded packages from the internet and nothing limited a job's run time; fixed by shipping the packages in the image, retrying the install, and adding a job time limit.
   - Phase 7: the first deploy on a fresh clone would fail because terraform init was never run outside the checks; fixed in deploy.sh.
 
 
@@ -443,13 +468,16 @@ Problems found during testing and how they were fixed
   - The API, the Nagios UI, HAProxy ports and SSH ports are published on 127.0.0.1 only.
   - There is no authentication or HTTPS: the platform is intended for one trusted local machine.
   - Scripts are run with argument lists, never built from user input as shell strings.
-  - Nagios's recovery handler can only restart Nginx on one named server per event.
+  - The recovery handler can only run the repair playbook against one named server per event.
 
 
 13. LIMITATIONS AND FUTURE WORK
 ===============================
 Limitations (by design)
-  - Recovery restarts Nginx only; crashed containers and Docker host failures are not repaired (they are recorded as failed incidents).
+  - Recovery re-applies a server's configuration (restarts Nginx, restores its configuration and website files, reinstalls Nginx);
+    crashed containers, lost SSH access and Docker host failures are not repaired (they are recorded as failed incidents).
+  - The automatic repair is triggered by the Nginx process check only; the HTTP check removes a broken server from load balancing,
+    and the Reapply button repairs it.
   - Containers share the host kernel, so CPU, memory and disk percentages are the host's view, not per-container values.
   - One machine, local Docker only; no authentication; no HTTPS.
   - At most 5 servers per application and 20 applications; deploy, scale and delete run one at a time.
@@ -481,7 +509,8 @@ Method: each phase ended with an automated exit check that had to pass before th
 ===========================================
   Start: scripts/start.sh, open http://127.0.0.1:5000.
   1. Deploy three applications from the dashboard: my-store (3 servers), portfolio (2), blog (2). Show the preview, the statuses, the servers filling in. Overview shows 3 applications and 7 containers.
-  2. Open each application's HAProxy link and refresh: the Server line changes between that application's servers only.
+  2. Open the application's Load balancing panel and press Send 12 requests: the bars show how many requests each of the
+     application's servers answered. (A browser alone can look stuck on one server because of caching.)
   3. Stop Nginx on a server (docker exec sent-my-store-web-02 service nginx stop): it turns unhealthy, then recovering, then healthy; the Incidents tab shows a recovered incident with its duration.
   4. Make recovery impossible on another server (stop Nginx and remove the execute permission of /usr/sbin/nginx): the incident ends failed, the server stays unhealthy, HAProxy stops sending it traffic, Overview shows one active incident.
   5. Scale my-store from 3 to 5: the other applications are untouched.
@@ -493,12 +522,12 @@ Method: each phase ended with an automated exit check that had to pass before th
 Main messages
   - Four tools, four clear jobs: Terraform creates, Ansible configures, Nagios monitors, a handler repairs, HAProxy routes.
   - Isolation: every application has its own network, containers, inventory, monitoring and port; operations on one never touch another.
-  - Self-healing with honest failure handling: automatic restart, recorded outcome, traffic kept away from a server that could not be fixed.
-  - Everything is automated and verified: a one-command start, five end-to-end checks, 31 automated tests, and a clean-clone run.
+  - Self-healing with honest failure handling: automatic repair, recorded outcome, traffic kept away from a server that could not be fixed.
+  - Everything is automated and verified: a one-command start, five end-to-end checks, 46 automated tests, and a clean-clone run.
 Numbers worth quoting
-  7 weeks, 8 phases (0 to 7), 4 database tables, 7 API paths, 3 dashboard tabs, 5 monitored services per server, 1 to 5 servers per
-  application, up to 20 applications, failure confirmed in about 1 minute, Ansible restart about 3 seconds, 12 backend tests,
-  19 dashboard tests, full verification about 12 minutes, roughly 2,700 lines of code and configuration.
+  7 weeks, 8 phases (0 to 7), 4 database tables, 10 API paths, 3 dashboard tabs, 5 monitored services per server, 1 to 5 servers per
+  application, up to 20 applications, failure confirmed in about 1 minute, Ansible restart about 3 seconds (earlier restart-only repair), 18 backend tests,
+  28 dashboard tests, full verification about 12 minutes, roughly 2,700 lines of code and configuration.
 Suggested structures
   Report chapters: Introduction; Problem statement and objectives; Literature or tool survey (Docker, Terraform, Ansible, Nagios,
   HAProxy); System analysis and requirements; System design (architecture, data model, API, flows); Implementation (per component);
@@ -512,12 +541,12 @@ Diagram ideas (all derivable from sections 5 and 6): layered architecture; deplo
 17. FACTS THAT MUST NOT BE MISSTATED
 ====================================
   - The servers are Docker containers, not virtual machines.
-  - Recovery restarts Nginx only; it does not replace crashed containers.
+  - Recovery repairs a server by re-applying its configuration; it does not replace crashed containers or fix lost SSH access.
   - There is no authentication and no HTTPS; everything listens on loopback.
   - AWS deployment, Kubernetes and Ansible with Vagrant are not implemented.
   - CPU, memory and disk figures are host-wide because containers share the kernel.
   - The deployed application is a simple static page served by Nginx.
-  - Nagios is Nagios Core 4.4.6 and notifications are disabled.
+  - Nagios is Nagios Core 4.4.6, the open-source Nagios engine; Nagios XI (commercial) is not used. Notifications are disabled.
   - Maximum 5 servers per application and 20 applications.
   - The dashboard's real-browser demo is manual; the automated tests cover the API, infrastructure behaviour and dashboard components.
 
@@ -534,3 +563,5 @@ Diagram ideas (all derivable from sections 5 and 6): layered architecture; deplo
   Health check: a periodic test a monitor or load balancer uses to decide whether a server is usable.
   Round-robin: sending each request to the next server in turn.
   Slot: the application's number 1 to 20, which determines its HAProxy and SSH ports.
+  Nagios Core and Nagios XI: Nagios Core is the open-source Nagios monitoring engine and is what Sentinel runs. Nagios XI is a separate
+  commercial product built on top of Core, adding a configuration GUI and wizards; it is not used in this project.

@@ -5,6 +5,7 @@ The scripts do the real work; this module only runs them, logs them and records 
 """
 import os
 import queue
+import signal
 import subprocess
 import threading
 import time
@@ -17,6 +18,7 @@ import infra
 ROOT = Path(os.environ.get("SENT_ROOT", Path(__file__).resolve().parent.parent))
 LOG_DIR = ROOT / "logs" / "deployments"
 _queue = queue.Queue()
+JOB_TIMEOUT = int(os.environ.get("SENT_JOB_TIMEOUT", "600"))  # seconds; a normal deploy takes 1 to 2 minutes
 
 
 def ssh_base(app_id):
@@ -37,6 +39,25 @@ def submit(app_name, action):
     db.execute("UPDATE deployments SET log_path = ? WHERE id = ?", (f"logs/deployments/{dep_id}.log", dep_id))
     _queue.put((dep_id, app_name, action))
     return dep_id
+
+
+def _run_script(cmd, log):
+    """Run a script in its own process group; if it exceeds JOB_TIMEOUT, stop everything it started."""
+    proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                            start_new_session=True)
+    try:
+        return proc.wait(timeout=JOB_TIMEOUT) == 0
+    except subprocess.TimeoutExpired:
+        log.write(f"\nTIMED OUT after {JOB_TIMEOUT} s; stopping it\n")
+        log.flush()
+        for sig, grace in ((signal.SIGTERM, 30), (signal.SIGKILL, 5)):  # TERM lets Terraform release its state lock
+            try:
+                os.killpg(proc.pid, sig)
+                proc.wait(timeout=grace)
+                break
+            except (subprocess.TimeoutExpired, ProcessLookupError):
+                continue
+        return False
 
 
 def _verify(app_id, log):
@@ -96,7 +117,7 @@ def _run(job):
         log.write("$ " + " ".join(cmd) + "\n")
         log.flush()
         try:
-            ok = subprocess.run(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT).returncode == 0
+            ok = _run_script(cmd, log)
         except OSError as e:
             log.write(f"could not run script: {e}\n")
             ok = False

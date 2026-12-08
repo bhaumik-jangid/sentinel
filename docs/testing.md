@@ -2,7 +2,7 @@
 
 ## Running
 ```bash
-scripts/check-all.sh --quick      # dashboard (19) + backend (12) tests: no Docker, Terraform or Ansible needed
+scripts/check-all.sh --quick      # dashboard (28) + backend (18) tests: no Docker, Terraform or Ansible needed
 scripts/check-all.sh              # all phase checks in order, then a summary in logs/check-report.txt
 scripts/clean-clone-test.sh       # clones the committed repo to a temp dir and runs check-all there
 ```
@@ -17,7 +17,7 @@ Run `scripts/doctor.sh` first if something is missing.
 | `check-phase5.py` | ~5.5 min | through the API: 3 servers share traffic via HAProxy; a second app is isolated; scaling 3 to 5 leaves the other app's containers alone; deleting an app removes containers, network, Nagios, HAProxy and inventory entries |
 | `check-phase6.sh` | ~10 s | dashboard tests, production build, backend tests |
 
-Automated tests: `backend/test_api.py` (12: validation, port allocation, scaling locks, failed deploys, history kept after delete,
+Automated tests: `backend/test_api.py` (18: validation, port allocation, scaling locks, failed deploys, history kept after delete,
 incident ingest, active-incident rules, dashboard serving, health summary) and `frontend/src/*.test.jsx` (19: views rendered from data,
 and the whole app mounted against a stubbed API: polling, error banner, form validation, create, scale, refused delete).
 
@@ -53,4 +53,5 @@ To record a new run, execute `scripts/check-all.sh` and paste `logs/check-report
 | 5 | A late job could write servers onto a reused app id | job finished after its app row was removed | finish step checks id and name still match |
 | 6 | Backend tests failed when HAProxy was running locally | deploy verification really called HAProxy | tests no longer touch Docker |
 | 6 | A failed incident stayed "active" after a manual fix | nothing logged the manual repair | a failed incident is active only while its server is not healthy |
+| 7 | A deploy sat in the Nginx install step for minutes and blocked every later job | each container downloaded package lists and Nginx from the internet (four at once on a slow link, or with no access at all), and nothing limited how long a job could run | the image now ships the package lists and Nginx packages so installs need no internet, the Ansible install retries, and a job that exceeds `SENT_JOB_TIMEOUT` (600 s) is stopped and marked failed |
 | 7 | First deploy on a fresh clone would fail | `deploy.sh` never ran `terraform init` (only the checks did) | `deploy.sh` initialises when `.terraform` is missing |

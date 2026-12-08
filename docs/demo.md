@@ -17,7 +17,8 @@ Select an app to see its servers; health shows `pending` for about a minute, the
 Overview should read: 3 applications, 7 server containers.
 
 ## 2. Traffic is balanced
-Open each app's `:800x` link and refresh repeatedly. The "Server:" line changes between that app's servers only.
+Select an app, open **Load balancing** and press **Send 12 requests**: the bars show how many each of that app's servers answered.
+(A browser alone can look stuck on one server because of caching. The app link `:800x` also works; use a private window or `curl`.)
 
 ## 3. Automatic recovery
 ```bash

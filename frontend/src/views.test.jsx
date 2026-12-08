@@ -1,7 +1,7 @@
 import { renderToStaticMarkup as html } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api } from "./api.js";
-import { AppPreview, ServerTable } from "./Applications.jsx";
+import { AppPreview, CheckTable, LoadBars, ServerTable } from "./Applications.jsx";
 import { duration, nameError, serverNames } from "./format.js";
 import { DeploymentTable, IncidentTable } from "./Incidents.jsx";
 import { OverviewView } from "./Overview.jsx";
@@ -107,5 +107,48 @@ describe("api client", () => {
   it("turns an error response into an Error with the server's message", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: false, status: 409, json: async () => ({ error: "application is scaling; wait for it to finish" }) }));
     await expect(api.deleteApp("shop")).rejects.toThrow("application is scaling");
+  });
+});
+
+describe("Nagios check details", () => {
+  const checks = {
+    Disk: { state: "OK", hard: true, attempt: "1/3", output: "OK - disk 60%", last_check: "2026-01-01T10:00:00Z", next_check: "2026-01-01T10:01:00Z" },
+    "Nginx process": { state: "CRITICAL", hard: false, attempt: "2/3", output: "CRITICAL - nginx not running", last_check: "2026-01-01T10:00:00Z", next_check: "2026-01-01T10:00:15Z" },
+  };
+  it("shows state, SOFT/HARD, retry counter and Nagios's own output, important checks first", () => {
+    const out = html(<CheckTable checks={checks} />);
+    expect(out.indexOf("Nginx process")).toBeLessThan(out.indexOf("Disk"));
+    expect(out).toContain("2/3");
+    expect(out).toContain("SOFT");
+    expect(out).toContain("HARD");
+    expect(out).toContain("CRITICAL - nginx not running");
+    expect(out).toContain("badge bad");
+  });
+  it("says so when Nagios has no data yet", () => {
+    expect(html(<CheckTable checks={{}} />)).toContain("has not reported");
+  });
+  it("expands a server to its checks and links to its Nagios page", () => {
+    const server = { name: "sent-shop-web-01", ip: "172.18.0.2", config_status: "configured", health: "unhealthy", services: {}, metrics: {}, checks };
+    const closed = html(<ServerTable servers={[server]} nagiosUrl="http://127.0.0.1:8080/nagios4/" />);
+    expect(closed).not.toContain("Nagios output");
+    const open = html(<ServerTable servers={[server]} nagiosUrl="http://127.0.0.1:8080/nagios4/" initiallyOpen={["sent-shop-web-01"]} />);
+    expect(open).toContain("Nagios output");
+    expect(open).toContain("extinfo.cgi?type=1&amp;host=sent-shop-web-01");
+  });
+});
+
+describe("LoadBars", () => {
+  const base = { requests: 12, answered: 12, failed: 0, by_server: { a: 6, b: 6 }, expected: ["a", "b"], silent: [] };
+  it("shows each server's share and confirms all answered", () => {
+    const out = html(<LoadBars result={base} />);
+    expect(out).toContain("12 of 12 requests answered");
+    expect(out).toContain("Every server answered");
+    expect(out).toContain("width:100%");
+  });
+  it("names servers that never answered", () => {
+    const out = html(<LoadBars result={{ ...base, answered: 10, failed: 2, by_server: { a: 10 }, silent: ["b"] }} />);
+    expect(out).toContain("2 failed");
+    expect(out).toContain("No answer from b");
+    expect(out).toContain("fill zero");
   });
 });

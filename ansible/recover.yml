@@ -1,16 +1,21 @@
-# Service-level recovery. Used by the Nagios event handler:
+# Repair a server by re-applying its whole configuration (the same roles as site.yml, no prompts).
+# Whatever was removed or broken is put back: the Nginx package and program, its configuration, the website files.
+# Used by the Nagios event handler:
 #   ansible-playbook -i inventory/my-store.net.ini recover.yml -l sent-my-store-web-02
-- name: Recover failed web server
+- name: Repair a web server by re-applying its configuration
   hosts: all
   become: true
   gather_facts: false
-  tasks:
-    - name: Restart Nginx
-      ansible.builtin.service:
-        name: nginx
-        state: restarted
-        use: service
-
+  environment:
+    DEBIAN_FRONTEND: noninteractive
+  pre_tasks:
+    - name: Gather facts
+      ansible.builtin.setup:
+  roles:
+    - nginx
+    - app
+    - probe
+  post_tasks:
     - name: Confirm Nginx is listening
       ansible.builtin.wait_for:
         port: "{{ nginx_http_port | default(80) }}"

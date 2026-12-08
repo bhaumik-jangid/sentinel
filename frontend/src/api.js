@@ -11,12 +11,15 @@ async function request(method, path, body) {
 }
 
 export const api = {
+  config: () => request("GET", "/api/config"),
   overview: () => request("GET", "/api/overview"),
   apps: () => request("GET", "/api/apps"),
   servers: (name) => request("GET", `/api/apps/${name}/servers`),
   createApp: (body) => request("POST", "/api/apps", body),
   scaleApp: (name, count) => request("PATCH", `/api/apps/${name}`, { server_count: count }),
   deleteApp: (name) => request("DELETE", `/api/apps/${name}`),
+  redeploy: (name) => request("POST", `/api/apps/${name}/redeploy`),
+  probe: (name, requests = 12) => request("POST", `/api/apps/${name}/probe`, { requests }),
   incidents: () => request("GET", "/api/incidents"),
   deployments: (app) => request("GET", `/api/deployments${app ? `?app=${encodeURIComponent(app)}` : ""}`),
   deploymentLog: async (id) => {
