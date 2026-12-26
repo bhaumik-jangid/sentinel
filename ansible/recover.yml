@@ -1,7 +1,3 @@
-# Repair a server by re-applying its whole configuration (the same roles as site.yml, no prompts).
-# Whatever was removed or broken is put back: the Nginx package and program, its configuration, the website files.
-# Used by the Nagios event handler:
-#   ansible-playbook -i inventory/my-store.net.ini recover.yml -l sent-my-store-web-02
 - name: Repair a web server by re-applying its configuration
   hosts: all
   become: true
